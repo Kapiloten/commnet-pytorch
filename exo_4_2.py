@@ -1,10 +1,11 @@
 import random
+from typing import Any
 import torch
 import torch.nn as nn
 from torch.distributions import Categorical
 
 nb_parties = 500
-nb_episodes = 2000
+nb_episodes = 200000
 N = 500
 m = 5
 nb_leviers = 5
@@ -47,7 +48,7 @@ class AgentEncoder(nn.Module) :
 class AgentDecoder(nn.Module):
     def __init__(self):
         super().__init__()
-        self.couche = nn.Linear(128, 5)
+        self.couche = nn.Linear(128, nb_leviers)
 
     def forward(self, x):
         return torch.softmax(self.couche(x), dim=1) # quand on aura (5, 5) on veut que les lignes qui sont les agents représentent des proba donc il faut sommer chaque ligne pour retrouver 1 donc il faut varier les colonnes donc il faut mettre dim=1
@@ -97,6 +98,45 @@ def train(model, opt, nb_episodes):
 
     return recomp
 
-Ind = IndependentController()
-opt = torch.optim.Adam(Ind.parameters(), lr=0.001)
-train(Ind, opt, nb_episodes)
+def compute_message(h):
+    x = h.clone()
+    somme = h.sum(dim=0)
+    for i in range(h.size(0)):
+        x[i] = somme - h[i]
+    return x / (h.size(0)-1)
+
+class CommunicationLayer(nn.Module) :
+    def __init__(self) :
+        super().__init__()
+        self.H = nn.Linear(128, 128, bias=False) # H transforme l'état caché personnel h_j^i de chaque agent.
+        self.C = nn.Linear(128, 128, bias=False) # C transforme le message c_j^i reçu des autres agents.
+
+    def forward(self, h, c) :
+        h = self.H(h)
+        c = self.C(c)
+        return torch.tanh(h + c)
+
+
+class CommNet(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.Agentenc = AgentEncoder()
+        self.f0 = CommunicationLayer() # prépare les représentations qui vont être communiquées.
+        self.f1 = CommunicationLayer() # intègre les informations reçues pour améliorer les décisions.
+        self.Agentdec = AgentDecoder()
+
+    def forward(self, x):
+        h0 = self.Agentenc(x)
+        c0 = torch.zeros_like(h0)
+        h1 = self.f0(h0, c0) 
+        c1 = compute_message(h1)
+        h2 = self.f1(h1, c1)
+        return self.Agentdec(h2)
+
+# Ind = IndependentController()
+# opt = torch.optim.Adam(Ind.parameters(), lr=0.001)
+# train(Ind, opt, nb_episodes)
+
+commnet = CommNet()
+opt = torch.optim.Adam(commnet.parameters(), lr=0.001)
+train(commnet, opt, nb_episodes)
